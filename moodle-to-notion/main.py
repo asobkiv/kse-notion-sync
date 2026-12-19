@@ -84,8 +84,9 @@ NOTION_COURSE_OPTIONS = [
 
 def main():
     notion_token = os.environ["NOTION_TOKEN"]
-    username     = os.environ["MOODLE_USERNAME"]
-    password     = os.environ["MOODLE_PASSWORD"]
+    moodle_token = os.environ.get("MOODLE_TOKEN", "").strip()
+    username     = os.environ.get("MOODLE_USERNAME", "")
+    password     = os.environ.get("MOODLE_PASSWORD", "")
     yt_api_key   = os.environ.get("YOUTUBE_API_KEY", "")
     sa_json      = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "")
 
@@ -93,7 +94,9 @@ def main():
     if not drive_service:
         log.info("No GOOGLE_SERVICE_ACCOUNT_JSON — Drive uploads disabled, using Moodle URLs directly")
 
-    auth = moodle_auth(username, password)
+    # З 18.11.2026 у KSE Moodle увімкнено MFA: вхід паролем не працює.
+    # Токен класичного вебсервісу «TM Crisis read-only» (лише читання) — основний шлях.
+    auth = {"type": "token", "value": moodle_token} if moodle_token else moodle_auth(username, password)
     log.info(f"Auth method: {auth['type']}")
 
     courses = get_enrolled_courses(auth)
@@ -117,7 +120,7 @@ def main():
             log.info(f"  Could not fetch contents: {e}")
             continue
 
-        teacher   = get_course_teacher(auth, notion_token, course["id"])
+        teacher   = get_course_teacher(auth, notion_token, course["id"], course.get("contacts"))
         resources = extract_resources(contents, course["fullname"], auth, yt_api_key)
         log.info(f"  Found {len(resources)} resource(s)")
 
@@ -245,6 +248,18 @@ def _call_moodle_api_once(auth, wsfunction, params):
 
 
 def get_enrolled_courses(auth):
+    if auth["type"] == "token" and os.environ.get("MOODLE_TOKEN"):
+        # Сервіс «TM Crisis read-only» не має core_enrol_*: курси й викладачів (contacts)
+        # беремо з core_course_get_courses_by_field. Без фільтра курсів не синхронізуємо все підряд.
+        if not COURSE_ID_FILTER:
+            raise RuntimeError("MOODLE_COURSE_IDS порожній — з токеном синхронізуємо лише перелічені курси")
+        data = call_moodle_api(auth, "core_course_get_courses_by_field",
+                               {"field": "ids", "value": ",".join(str(c) for c in COURSE_ID_FILTER)})
+        courses = data.get("courses") if isinstance(data, dict) else None
+        if not isinstance(courses, list):
+            raise RuntimeError(f"Unexpected courses response: {str(data)[:200]}")
+        return courses
+
     info    = call_moodle_api(auth, "core_webservice_get_site_info", {})
     user_id = str(info["userid"])
     log.info(f"User ID: {user_id}")
@@ -347,22 +362,25 @@ def find_teacher_page_id(topics, fullname):
     return None
 
 
-def get_course_teacher(auth, token, course_id):
+def get_course_teacher(auth, token, course_id, contacts=None):
     override = TEACHER_OVERRIDES.get(str(course_id))
     if override:
         m = re.search(r"([a-f0-9]{32})|([a-f0-9-]{36})", override)
         return {"page_id": m.group(0).replace("-", "") if m else None, "name": None}
 
     try:
-        users = call_moodle_api(auth, "core_enrol_get_enrolled_users", {"courseid": str(course_id)})
-        if not isinstance(users, list):
-            return {"page_id": None, "name": None}
+        if contacts is not None:  # шлях з токеном: викладачі курсу = contacts
+            teachers = [{"fullname": c.get("fullname", "")} for c in contacts if c.get("fullname")]
+        else:
+            users = call_moodle_api(auth, "core_enrol_get_enrolled_users", {"courseid": str(course_id)})
+            if not isinstance(users, list):
+                return {"page_id": None, "name": None}
 
-        teachers = [
-            u for u in users
-            if any(r.get("shortname") in ("editingteacher", "teacher", "manager")
-                   for r in u.get("roles", []))
-        ]
+            teachers = [
+                u for u in users
+                if any(r.get("shortname") in ("editingteacher", "teacher", "manager")
+                       for r in u.get("roles", []))
+            ]
 
         if not teachers:
             log.info("  No teachers found")

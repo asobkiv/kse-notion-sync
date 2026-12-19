@@ -27,6 +27,7 @@ jobs:
         run: python moodle-to-notion/main.py
         env:
           NOTION_TOKEN:                ${{ secrets.MOODLE_NOTION_TOKEN }}
+          MOODLE_TOKEN:                ${{ secrets.MOODLE_TOKEN }}
           MOODLE_USERNAME:             ${{ secrets.MOODLE_USERNAME }}
           MOODLE_PASSWORD:             ${{ secrets.MOODLE_PASSWORD }}
           YOUTUBE_API_KEY:             ${{ secrets.YOUTUBE_API_KEY }}
